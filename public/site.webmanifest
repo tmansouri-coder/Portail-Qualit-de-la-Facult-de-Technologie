@@ -1,0 +1,20 @@
+{
+  "name": "بوابة الجودة – كلية التكنولوجيا | جامعة عمار ثليجي بالأغواط",
+  "short_name": "بوابة الجودة",
+  "description": "بوابة نظام إدارة الجودة ISO 9001:2026 لكلية التكنولوجيا بجامعة عمار ثليجي بالأغواط.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0F2A4A",
+  "background_color": "#F4F7FB",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -36,13 +36,34 @@ const VALID_VIEWS = new Set<ViewId>([
   'admin',
 ]);
 
-function readHashView(): ViewId {
+const VIEW_TITLES: Record<ViewId, string> = {
+  home: 'بوابة الجودة – كلية التكنولوجيا | جامعة عمار ثليجي بالأغواط',
+  about: 'التعريف بالجودة ISO 9001:2026 | بوابة الجودة – كلية التكنولوجيا',
+  policy: 'سياسة الجودة | بوابة الجودة – كلية التكنولوجيا',
+  students: 'فضاء الطلبة | بوابة الجودة – كلية التكنولوجيا',
+  results: 'نتائج الجودة | بوابة الجودة – كلية التكنولوجيا',
+  faq: 'أسئلة شائعة | بوابة الجودة – كلية التكنولوجيا',
+  admin: 'لوحة قيادة الجودة | بوابة الجودة – كلية التكنولوجيا',
+};
+
+function viewToUrl(view: ViewId): string {
+  if (view === 'home') return '/';
+  if (view === 'admin') return '/#admin';
+  return `/${view}`;
+}
+
+function readRouteView(): ViewId {
   const hash = window.location.hash.replace('#', '') as ViewId;
-  return VALID_VIEWS.has(hash) ? hash : 'home';
+  if (VALID_VIEWS.has(hash)) return hash;
+  const segment = window.location.pathname
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')[0] as ViewId;
+  if (VALID_VIEWS.has(segment) && segment !== 'admin') return segment;
+  return 'home';
 }
 
 export default function App() {
-  const [currentView, setCurrentView] = useState<ViewId>(() => readHashView());
+  const [currentView, setCurrentView] = useState<ViewId>(() => readRouteView());
   const [studentTab, setStudentTab] = useState<StudentTabId | null>(null);
   const [historyStack, setHistoryStack] = useState<ViewId[]>([]);
   const [stats, setStats] = useState<PublicStatsResponse | null>(null);
@@ -121,8 +142,12 @@ export default function App() {
   }, [refreshActiveSurveys, refreshMeta, refreshStats]);
 
   useEffect(() => {
+    document.title = VIEW_TITLES[currentView] ?? VIEW_TITLES.home;
+  }, [currentView]);
+
+  useEffect(() => {
     const onPopState = () => {
-      setCurrentView(readHashView());
+      setCurrentView(readRouteView());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -138,7 +163,7 @@ export default function App() {
       if (view !== currentView) {
         setHistoryStack((prev) => [...prev, currentView]);
         try {
-          window.history.pushState({ view }, '', `#${view}`);
+          window.history.pushState({ view }, '', viewToUrl(view));
         } catch {
           // ignore sandbox history restriction
         }
@@ -164,7 +189,7 @@ export default function App() {
       setHistoryStack((prev) => prev.slice(0, -1));
       setCurrentView(prevView);
       try {
-        window.history.replaceState({ view: prevView }, '', `#${prevView}`);
+        window.history.replaceState({ view: prevView }, '', viewToUrl(prevView));
       } catch {
         // ignore
       }
@@ -232,6 +257,12 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F4F7FB] text-[#1B2733]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:start-4 focus:top-4 focus:z-[60] focus:rounded-lg focus:bg-[#C49124] focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-[#111827]"
+      >
+        الانتقال إلى المحتوى الرئيسي
+      </a>
       <Navbar
         currentView={currentView}
         logoUrl={portalMeta.logoUrl}
@@ -256,7 +287,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1">
+      <main id="main-content" className="flex-1">
         {currentView === 'home' && (
           <HomeView
             stats={stats}
@@ -387,16 +418,80 @@ export default function App() {
         </div>
       )}
 
-      <footer className="border-t border-[#1A3B63] bg-gradient-to-b from-[#0F2A4A] to-[#0A1E36] py-9 text-center text-sm text-[#B9C7D9] no-print">
-        <div className="mx-auto flex max-w-[1160px] flex-col items-center gap-3 px-4 sm:px-6">
-          <UniversityCrest logoUrl={portalMeta.logoUrl} size="sm" />
-          <p className="font-display font-semibold text-white">
-            بوابة الجودة – كلية التكنولوجيا · جامعة عمار ثليجي بالأغواط
-          </p>
-          <p className="text-xs text-[#94A9C2]">
-            نظام إدارة الجودة ISO 9001:2026 · جميع البيانات محفوظة وفق سياسة
-            الخصوصية الجامعية
-          </p>
+      <footer className="border-t border-[#1A3B63] bg-gradient-to-b from-[#0F2A4A] to-[#0A1E36] py-10 text-sm text-[#B9C7D9] no-print">
+        <div className="mx-auto max-w-[1160px] px-4 sm:px-6">
+          <div className="grid grid-cols-1 gap-8 border-b border-white/10 pb-8 md:grid-cols-3">
+            {/* Column 1: Institutional Identity */}
+            <div className="flex flex-col items-start gap-3">
+              <UniversityCrest logoUrl={portalMeta.logoUrl} size="sm" />
+              <div>
+                <p className="font-display text-base font-bold text-white">
+                  بوابة الجودة – كلية التكنولوجيا
+                </p>
+                <p className="mt-0.5 text-xs text-[#C49124]">
+                  جامعة عمار ثليجي بالأغواط
+                </p>
+              </div>
+              <p className="text-xs leading-relaxed text-[#94A9C2]">
+                منصة رقمية مخصصة لمتابعة مؤشرات الجودة الأكاديمية والإدارية وفق
+                متطلبات المواصفة الدولية ISO 9001:2026.
+              </p>
+            </div>
+
+            {/* Column 2: Quick Website Navigation */}
+            <div>
+              <h3 className="font-display text-sm font-bold text-white">
+                أقسام الموقع
+              </h3>
+              <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                {(
+                  [
+                    { id: 'home', label: 'الرئيسية' },
+                    { id: 'about', label: 'التعريف بالجودة' },
+                    { id: 'policy', label: 'سياسة الجودة' },
+                    { id: 'students', label: 'فضاء الطلبة' },
+                    { id: 'results', label: 'نتائج الجودة' },
+                    { id: 'faq', label: 'الأسئلة الشائعة' },
+                  ] as const
+                ).map((item) => (
+                  <li key={item.id}>
+                    <a
+                      href={viewToUrl(item.id)}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigate(item.id);
+                      }}
+                      className="inline-block py-0.5 text-[#B9C7D9] transition-colors hover:text-white"
+                    >
+                      {item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Column 3: Faculty Departments */}
+            <div>
+              <h3 className="font-display text-sm font-bold text-white">
+                الأقسام العلمية بالكلية
+              </h3>
+              <ul className="mt-3 space-y-1.5 text-xs text-[#94A9C2]">
+                <li>قسم الإلكترونيك</li>
+                <li>قسم الكهروتقني</li>
+                <li>قسم الهندسة الميكانيكية</li>
+                <li>قسم هندسة الطرائق</li>
+                <li>الجذع المشترك علوم وتكنولوجيا</li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-col items-center justify-between gap-2 text-xs text-[#94A9C2] sm:flex-row">
+            <p>
+              © {new Date().getFullYear()} بوابة الجودة – كلية التكنولوجيا ·
+              جامعة عمار ثليجي بالأغواط
+            </p>
+            <p>نظام إدارة الجودة ISO 9001:2026 · جميع الحقوق محفوظة</p>
+          </div>
         </div>
       </footer>
     </div>
