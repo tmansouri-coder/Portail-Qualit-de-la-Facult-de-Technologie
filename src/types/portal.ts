@@ -98,6 +98,19 @@ export interface PortalMeta {
   policyDocuments: Record<PolicyLang, PolicyDocumentMeta | null>;
 }
 
+export interface SyncEventPayload {
+  scope:
+    | 'connected'
+    | 'all'
+    | 'stats'
+    | 'surveys'
+    | 'templates'
+    | 'concerns'
+    | 'suggestions'
+    | 'meta';
+  savedAt: string;
+}
+
 export interface AdminDashboardResponse {
   stats: PublicStatsResponse;
   enabledSurveys: string[];
@@ -106,4 +119,5 @@ export interface AdminDashboardResponse {
   concerns: ConcernEntry[];
   suggestions: SuggestionEntry[];
   meta: PortalMeta;
+  lastSavedAt?: string;
 }

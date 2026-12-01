@@ -16,6 +16,7 @@ import {
   fetchPublicStats,
   getStoredAdminToken,
   setStoredAdminToken,
+  subscribePortalSync,
 } from './lib/api';
 import type {
   PortalMeta,
@@ -53,6 +54,7 @@ export default function App() {
   const [initialTrackNum, setInitialTrackNum] = useState<string>('');
   const [activeSurveys, setActiveSurveys] = useState<SurveyTemplate[]>([]);
   const [initialSurveyId, setInitialSurveyId] = useState<string | null>(null);
+  const [syncVersion, setSyncVersion] = useState(0);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [adminCode, setAdminCode] = useState('');
   const [adminCodeErr, setAdminCodeErr] = useState<string | null>(null);
@@ -97,6 +99,26 @@ export default function App() {
     void refreshMeta();
     void refreshActiveSurveys();
   }, [refreshStats, refreshMeta, refreshActiveSurveys]);
+
+  useEffect(() => {
+    return subscribePortalSync((ev) => {
+      if (ev.scope === 'all') {
+        void refreshStats();
+        void refreshMeta();
+        void refreshActiveSurveys();
+      } else if (ev.scope === 'surveys') {
+        void refreshStats();
+      } else if (ev.scope === 'templates') {
+        void refreshActiveSurveys();
+        void refreshStats();
+      } else if (ev.scope === 'concerns' || ev.scope === 'suggestions') {
+        void refreshStats();
+      } else if (ev.scope === 'meta') {
+        void refreshMeta();
+      }
+      setSyncVersion((v) => v + 1);
+    });
+  }, [refreshActiveSurveys, refreshMeta, refreshStats]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -253,6 +275,7 @@ export default function App() {
             activeTab={studentTab}
             initialSurveyId={initialSurveyId}
             prefetchedSurveys={activeSurveys}
+            syncVersion={syncVersion}
             onConsumeInitialSurveyId={() => setInitialSurveyId(null)}
             onTabChange={setStudentTab}
             onTrackFromHome={handleTrackFromHome}
@@ -269,6 +292,7 @@ export default function App() {
         {currentView === 'faq' && <FaqView />}
         {currentView === 'admin' && (
           <AdminView
+            syncVersion={syncVersion}
             onDataChanged={handleDataChanged}
             onMetaChanged={setPortalMeta}
             onLoggedOut={() => navigate('home')}

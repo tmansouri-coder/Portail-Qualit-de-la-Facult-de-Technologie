@@ -212,6 +212,61 @@ const VALID_STATUSES = new Set<ConcernStatus>([
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_PATH = path.join(DATA_DIR, 'portal-db.json');
+const DB_BACKUP_PATH = path.join(DATA_DIR, 'portal-db.backup.json');
+
+type SyncScope =
+  | 'connected'
+  | 'all'
+  | 'stats'
+  | 'surveys'
+  | 'templates'
+  | 'concerns'
+  | 'suggestions'
+  | 'meta';
+
+const syncClients = new Set<Response>();
+let lastSavedAt = new Date().toISOString();
+
+function broadcastSync(scope: SyncScope): void {
+  const payload = JSON.stringify({ scope, savedAt: lastSavedAt });
+  for (const client of syncClients) {
+    try {
+      client.write(`event: sync\ndata: ${payload}\n\n`);
+    } catch {
+      syncClients.delete(client);
+    }
+  }
+}
+
+function parseDbObject(raw: string): PortalDatabase {
+  const parsed = JSON.parse(raw) as Partial<PortalDatabase> & {
+    policyDocument?: StoredPolicyDoc | null;
+  };
+  const docs: Partial<Record<PolicyLang, StoredPolicyDoc | null>> = {
+    ar: parsed.policyDocuments?.ar ?? parsed.policyDocument ?? null,
+    fr: parsed.policyDocuments?.fr ?? null,
+    en: parsed.policyDocuments?.en ?? null,
+  };
+  const legacyEnabled = Array.isArray(parsed.enabledSurveys)
+    ? parsed.enabledSurveys.filter((s): s is string => typeof s === 'string')
+    : [];
+  const surveyTemplates = normalizeTemplates(
+    parsed.surveyTemplates,
+    legacyEnabled
+  );
+  const enabledSurveys = surveyTemplates
+    .filter((t) => t.enabled)
+    .map((t) => t.title);
+  return {
+    enabledSurveys,
+    surveyTemplates,
+    surveys: Array.isArray(parsed.surveys) ? parsed.surveys : [],
+    concerns: Array.isArray(parsed.concerns) ? parsed.concerns : [],
+    suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions : [],
+    logo: parsed.logo ?? null,
+    policyDocuments: docs,
+  };
+}
 
 function ensureDb(): PortalDatabase {
   if (!fs.existsSync(DATA_DIR)) {
@@ -221,6 +276,17 @@ function ensureDb(): PortalDatabase {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
   if (!fs.existsSync(DB_PATH)) {
+    if (fs.existsSync(DB_BACKUP_PATH)) {
+      try {
+        const backupRaw = fs.readFileSync(DB_BACKUP_PATH, 'utf8');
+        const recovered = parseDbObject(backupRaw);
+        fs.writeFileSync(DB_PATH, JSON.stringify(recovered, null, 2), 'utf8');
+        lastSavedAt = fs.statSync(DB_BACKUP_PATH).mtime.toISOString();
+        return recovered;
+      } catch {
+        // fall through to fresh DB
+      }
+    }
     const empty: PortalDatabase = {
       enabledSurveys: [],
       surveyTemplates: createDefaultTemplates([]),
@@ -230,39 +296,28 @@ function ensureDb(): PortalDatabase {
       logo: null,
       policyDocuments: { ar: null, fr: null, en: null },
     };
-    fs.writeFileSync(DB_PATH, JSON.stringify(empty, null, 2), 'utf8');
+    const serialized = JSON.stringify(empty, null, 2);
+    fs.writeFileSync(DB_PATH, serialized, 'utf8');
+    fs.writeFileSync(DB_BACKUP_PATH, serialized, 'utf8');
     return empty;
   }
   try {
     const raw = fs.readFileSync(DB_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<PortalDatabase> & {
-      policyDocument?: StoredPolicyDoc | null;
-    };
-    const docs: Partial<Record<PolicyLang, StoredPolicyDoc | null>> = {
-      ar: parsed.policyDocuments?.ar ?? parsed.policyDocument ?? null,
-      fr: parsed.policyDocuments?.fr ?? null,
-      en: parsed.policyDocuments?.en ?? null,
-    };
-    const legacyEnabled = Array.isArray(parsed.enabledSurveys)
-      ? parsed.enabledSurveys.filter((s): s is string => typeof s === 'string')
-      : [];
-    const surveyTemplates = normalizeTemplates(
-      parsed.surveyTemplates,
-      legacyEnabled
-    );
-    const enabledSurveys = surveyTemplates
-      .filter((t) => t.enabled)
-      .map((t) => t.title);
-    return {
-      enabledSurveys,
-      surveyTemplates,
-      surveys: Array.isArray(parsed.surveys) ? parsed.surveys : [],
-      concerns: Array.isArray(parsed.concerns) ? parsed.concerns : [],
-      suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions : [],
-      logo: parsed.logo ?? null,
-      policyDocuments: docs,
-    };
+    const db = parseDbObject(raw);
+    lastSavedAt = fs.statSync(DB_PATH).mtime.toISOString();
+    return db;
   } catch {
+    if (fs.existsSync(DB_BACKUP_PATH)) {
+      try {
+        const backupRaw = fs.readFileSync(DB_BACKUP_PATH, 'utf8');
+        const recovered = parseDbObject(backupRaw);
+        fs.writeFileSync(DB_PATH, JSON.stringify(recovered, null, 2), 'utf8');
+        lastSavedAt = new Date().toISOString();
+        return recovered;
+      } catch {
+        // fall through
+      }
+    }
     return {
       enabledSurveys: [],
       surveyTemplates: createDefaultTemplates([]),
@@ -355,9 +410,16 @@ function saveDb(db: PortalDatabase): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
+  const serialized = JSON.stringify(db, null, 2);
   const tmpPath = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+  fs.writeFileSync(tmpPath, serialized, 'utf8');
   fs.renameSync(tmpPath, DB_PATH);
+
+  const backupTmpPath = `${DB_BACKUP_PATH}.tmp`;
+  fs.writeFileSync(backupTmpPath, serialized, 'utf8');
+  fs.renameSync(backupTmpPath, DB_BACKUP_PATH);
+
+  lastSavedAt = new Date().toISOString();
 }
 
 function computeStats(db: PortalDatabase) {
@@ -434,10 +496,37 @@ async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
 
-  app.use(express.json({ limit: '8mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, savedAt: lastSavedAt });
+  });
+
+  app.get('/api/sync/stream', (req, res) => {
+    ensureDb();
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    syncClients.add(res);
+    const initial = JSON.stringify({ scope: 'connected', savedAt: lastSavedAt });
+    res.write(`event: sync\ndata: ${initial}\n\n`);
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        syncClients.delete(res);
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      syncClients.delete(res);
+    });
   });
 
   app.get('/api/portal-meta', (_req, res) => {
@@ -569,6 +658,7 @@ async function startServer() {
 
     db.surveys.push(entry);
     saveDb(db);
+    broadcastSync('surveys');
     res.status(201).json({ ok: true, id: entry.id });
   });
 
@@ -605,6 +695,7 @@ async function startServer() {
 
     db.concerns.push(entry);
     saveDb(db);
+    broadcastSync('concerns');
     res.status(201).json({ ok: true, num: entry.num, status: entry.status });
   });
 
@@ -651,6 +742,7 @@ async function startServer() {
     };
     db.suggestions.push(entry);
     saveDb(db);
+    broadcastSync('suggestions');
     res.status(201).json({ ok: true, id: entry.id });
   });
 
@@ -686,6 +778,7 @@ async function startServer() {
       concerns: [...db.concerns].reverse(),
       suggestions: [...db.suggestions].reverse(),
       meta: buildPublicMeta(db),
+      lastSavedAt,
     });
   });
 
@@ -717,6 +810,7 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
     saveDb(db);
+    broadcastSync('meta');
     res.json({ ok: true, meta: buildPublicMeta(db) });
   });
 
@@ -728,6 +822,7 @@ async function startServer() {
     }
     db.logo = null;
     saveDb(db);
+    broadcastSync('meta');
     res.json({ ok: true, meta: buildPublicMeta(db) });
   });
 
@@ -774,6 +869,7 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
     saveDb(db);
+    broadcastSync('meta');
     res.json({ ok: true, meta: buildPublicMeta(db) });
   });
 
@@ -794,6 +890,7 @@ async function startServer() {
     }
     db.policyDocuments[lang] = null;
     saveDb(db);
+    broadcastSync('meta');
     res.json({ ok: true, meta: buildPublicMeta(db) });
   });
 
@@ -826,6 +923,7 @@ async function startServer() {
       .filter((t) => t.enabled)
       .map((t) => t.title);
     saveDb(db);
+    broadcastSync('templates');
     res.json({
       ok: true,
       enabledSurveys: db.enabledSurveys,
@@ -895,6 +993,7 @@ async function startServer() {
       .map((t) => t.title);
 
     saveDb(db);
+    broadcastSync('templates');
     res.json({
       ok: true,
       surveyTemplates: db.surveyTemplates,
@@ -931,7 +1030,167 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
     saveDb(db);
+    broadcastSync('concerns');
     res.json({ ok: true, concern: db.concerns[idx] });
+  });
+
+  app.post('/api/admin/sync-save', requireAdmin, (_req, res) => {
+    const db = ensureDb();
+    saveDb(db);
+    broadcastSync('all');
+    res.json({
+      ok: true,
+      savedAt: lastSavedAt,
+      stats: computeStats(db),
+      meta: buildPublicMeta(db),
+    });
+  });
+
+  app.get('/api/admin/backup', requireAdmin, (_req, res) => {
+    const db = ensureDb();
+    let logoDataUrl: string | null = null;
+    if (db.logo) {
+      const logoPath = path.join(UPLOADS_DIR, db.logo.fileName);
+      if (fs.existsSync(logoPath)) {
+        const b64 = fs.readFileSync(logoPath).toString('base64');
+        logoDataUrl = `data:${db.logo.mimeType};base64,${b64}`;
+      }
+    }
+    const policyDataUrls: Partial<
+      Record<PolicyLang, { originalName: string; dataUrl: string }>
+    > = {};
+    for (const lang of POLICY_LANGS) {
+      const doc = db.policyDocuments?.[lang];
+      if (doc) {
+        const docPath = path.join(UPLOADS_DIR, doc.fileName);
+        if (fs.existsSync(docPath)) {
+          const b64 = fs.readFileSync(docPath).toString('base64');
+          policyDataUrls[lang] = {
+            originalName: doc.originalName,
+            dataUrl: `data:${doc.mimeType};base64,${b64}`,
+          };
+        }
+      }
+    }
+
+    const backupPayload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      db,
+      assets: {
+        logoDataUrl,
+        policyDataUrls,
+      },
+    };
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="quality-portal-backup-${dateTag}.json"`
+    );
+    res.send(JSON.stringify(backupPayload, null, 2));
+  });
+
+  app.post('/api/admin/restore', requireAdmin, (req, res) => {
+    const rawBackup = req.body;
+    if (
+      !rawBackup ||
+      typeof rawBackup !== 'object' ||
+      !rawBackup.db ||
+      typeof rawBackup.db !== 'object'
+    ) {
+      res.status(400).json({ error: 'ملف النسخة الاحتياطية غير صالح.' });
+      return;
+    }
+
+    const parsedDb = parseDbObject(JSON.stringify(rawBackup.db));
+    const currentDb = ensureDb();
+
+    // Restore embedded logo if present in backup
+    const logoDataUrl = rawBackup.assets?.logoDataUrl;
+    if (typeof logoDataUrl === 'string' && logoDataUrl.length > 0) {
+      const parsedLogo = parseDataUrl(
+        logoDataUrl,
+        {
+          'image/png': 'png',
+          'image/jpeg': 'jpg',
+          'image/webp': 'webp',
+          'image/svg+xml': 'svg',
+        },
+        2 * 1024 * 1024
+      );
+      if (!('error' in parsedLogo)) {
+        if (currentDb.logo) {
+          const oldPath = path.join(UPLOADS_DIR, currentDb.logo.fileName);
+          if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+        }
+        const fileName = `university-logo.${parsedLogo.ext}`;
+        fs.writeFileSync(path.join(UPLOADS_DIR, fileName), parsedLogo.buffer);
+        parsedDb.logo = {
+          fileName,
+          mimeType: parsedLogo.mimeType,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
+
+    // Restore embedded policy documents if present
+    const rawPolicyAssets = rawBackup.assets?.policyDataUrls;
+    if (rawPolicyAssets && typeof rawPolicyAssets === 'object') {
+      parsedDb.policyDocuments = parsedDb.policyDocuments ?? {
+        ar: null,
+        fr: null,
+        en: null,
+      };
+      for (const lang of POLICY_LANGS) {
+        const asset = rawPolicyAssets[lang];
+        if (asset && typeof asset.dataUrl === 'string') {
+          const parsedDoc = parseDataUrl(
+            asset.dataUrl,
+            {
+              'application/pdf': 'pdf',
+              'image/png': 'png',
+              'image/jpeg': 'jpg',
+              'image/webp': 'webp',
+            },
+            5 * 1024 * 1024
+          );
+          if (!('error' in parsedDoc)) {
+            const fileName = `quality-policy-${lang}.${parsedDoc.ext}`;
+            fs.writeFileSync(
+              path.join(UPLOADS_DIR, fileName),
+              parsedDoc.buffer
+            );
+            parsedDb.policyDocuments[lang] = {
+              fileName,
+              originalName:
+                cleanText(asset.originalName, 140) ||
+                `quality-policy-${lang}.${parsedDoc.ext}`,
+              mimeType: parsedDoc.mimeType,
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        }
+      }
+    }
+
+    saveDb(parsedDb);
+    broadcastSync('all');
+    res.json({
+      ok: true,
+      savedAt: lastSavedAt,
+      dashboard: {
+        stats: computeStats(parsedDb),
+        enabledSurveys: parsedDb.enabledSurveys,
+        surveyTemplates: parsedDb.surveyTemplates,
+        surveys: [...parsedDb.surveys].reverse(),
+        concerns: [...parsedDb.concerns].reverse(),
+        suggestions: [...parsedDb.suggestions].reverse(),
+        meta: buildPublicMeta(parsedDb),
+        lastSavedAt,
+      },
+    });
   });
 
   if (process.env.NODE_ENV !== 'production') {

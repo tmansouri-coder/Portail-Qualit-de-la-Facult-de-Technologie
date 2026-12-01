@@ -36,16 +36,43 @@ interface StudentsViewProps {
   activeTab: StudentTabId | null;
   initialSurveyId?: string | null;
   prefetchedSurveys?: SurveyTemplate[];
+  syncVersion?: number;
   onConsumeInitialSurveyId?: () => void;
   onTabChange: (tab: StudentTabId | null) => void;
   onTrackFromHome: (num: string) => void;
   onDataChanged: () => void;
 }
 
+function readDraft<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function removeDraft(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function StudentsView({
   activeTab,
   initialSurveyId,
   prefetchedSurveys,
+  syncVersion = 0,
   onConsumeInitialSurveyId,
   onTabChange,
   onTrackFromHome,
@@ -76,19 +103,31 @@ export function StudentsView({
   } | null>(null);
   const [previewLastOpen, setPreviewLastOpen] = useState(false);
 
-  // Concern state
-  const [cType, setCType] = useState<string>(CONCERN_TYPES[0]);
-  const [cDept, setCDept] = useState<string>(DEPARTMENTS[0]);
-  const [cStudentCardId, setCStudentCardId] = useState('');
-  const [cText, setCText] = useState('');
+  // Concern state (initialized from saved draft if present)
+  const [cType, setCType] = useState<string>(
+    () => readDraft<{ type?: string }>('qp_draft_concern')?.type ?? CONCERN_TYPES[0]
+  );
+  const [cDept, setCDept] = useState<string>(
+    () => readDraft<{ dept?: string }>('qp_draft_concern')?.dept ?? DEPARTMENTS[0]
+  );
+  const [cStudentCardId, setCStudentCardId] = useState<string>(
+    () => readDraft<{ card?: string }>('qp_draft_concern')?.card ?? ''
+  );
+  const [cText, setCText] = useState<string>(
+    () => readDraft<{ text?: string }>('qp_draft_concern')?.text ?? ''
+  );
   const [cBusy, setCBusy] = useState(false);
   const [cCreatedNum, setCCreatedNum] = useState<string | null>(null);
   const [cErr, setCErr] = useState<string | null>(null);
   const [copiedNum, setCopiedNum] = useState(false);
 
-  // Suggestion state
-  const [sgArea, setSgArea] = useState<string>(SUGGESTION_AREAS[0]);
-  const [sgText, setSgText] = useState('');
+  // Suggestion state (initialized from saved draft if present)
+  const [sgArea, setSgArea] = useState<string>(
+    () => readDraft<{ area?: string }>('qp_draft_suggest')?.area ?? SUGGESTION_AREAS[0]
+  );
+  const [sgText, setSgText] = useState<string>(
+    () => readDraft<{ text?: string }>('qp_draft_suggest')?.text ?? ''
+  );
   const [sgBusy, setSgBusy] = useState(false);
   const [sgMsg, setSgMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -122,14 +161,84 @@ export function StudentsView({
     } else {
       setSelectedSurveyId(null);
     }
-  }, [activeTab, initialSurveyId, onConsumeInitialSurveyId, loadActiveSurveys]);
+  }, [
+    activeTab,
+    initialSurveyId,
+    onConsumeInitialSurveyId,
+    loadActiveSurveys,
+    syncVersion,
+  ]);
 
+  // Load saved survey draft when selecting a survey
   useEffect(() => {
-    setSvScores({});
     setSvMsg(null);
     setLastSubmitted(null);
     setPreviewLastOpen(false);
+    if (!selectedSurveyId) {
+      setSvScores({});
+      return;
+    }
+    const draft = readDraft<{
+      dept?: string;
+      lvl?: string;
+      spec?: string;
+      card?: string;
+      scores?: Record<number, number>;
+      note?: string;
+    }>(`qp_draft_survey_${selectedSurveyId}`);
+    if (draft) {
+      if (draft.dept) setSvDept(draft.dept);
+      if (draft.lvl) setSvLvl(draft.lvl);
+      setSvSpec(draft.spec ?? '');
+      setStudentCardId(draft.card ?? '');
+      setSvScores(draft.scores ?? {});
+      setSvNote(draft.note ?? '');
+    } else {
+      setSvScores({});
+    }
   }, [selectedSurveyId]);
+
+  // Auto-save survey draft
+  useEffect(() => {
+    if (!selectedSurveyId) return;
+    const hasContent =
+      svSpec.trim() ||
+      studentCardId.trim() ||
+      svNote.trim() ||
+      Object.keys(svScores).length > 0;
+    if (!hasContent) return;
+    writeDraft(`qp_draft_survey_${selectedSurveyId}`, {
+      dept: svDept,
+      lvl: svLvl,
+      spec: svSpec,
+      card: studentCardId,
+      scores: svScores,
+      note: svNote,
+    });
+  }, [selectedSurveyId, svDept, svLvl, svSpec, studentCardId, svScores, svNote]);
+
+  // Auto-save concern draft
+  useEffect(() => {
+    if (!cStudentCardId.trim() && !cText.trim()) {
+      removeDraft('qp_draft_concern');
+      return;
+    }
+    writeDraft('qp_draft_concern', {
+      type: cType,
+      dept: cDept,
+      card: cStudentCardId,
+      text: cText,
+    });
+  }, [cType, cDept, cStudentCardId, cText]);
+
+  // Auto-save suggestion draft
+  useEffect(() => {
+    if (!sgText.trim()) {
+      removeDraft('qp_draft_suggest');
+      return;
+    }
+    writeDraft('qp_draft_suggest', { area: sgArea, text: sgText });
+  }, [sgArea, sgText]);
 
   const selectedSurvey =
     activeSurveys.find((s) => s.id === selectedSurveyId) ?? null;
@@ -185,6 +294,7 @@ export function StudentsView({
         },
         template: selectedSurvey,
       });
+      removeDraft(`qp_draft_survey_${selectedSurvey.id}`);
       setSvMsg({
         type: 'ok',
         text: 'شكراً لمشاركتكم، تم تسجيل إجابتك في الاستبيان بنجاح.',
@@ -220,6 +330,7 @@ export function StudentsView({
         studentCardId: cStudentCardId.trim(),
         text: cText,
       });
+      removeDraft('qp_draft_concern');
       setCCreatedNum(res.num);
       setCText('');
       setCStudentCardId('');
@@ -251,6 +362,7 @@ export function StudentsView({
         text: sgText,
         from: 'طالب',
       });
+      removeDraft('qp_draft_suggest');
       setSgMsg({
         type: 'ok',
         text: 'شكراً لك، تم تسجيل اقتراحك وإحالته إلى خلية الجودة.',

@@ -9,6 +9,7 @@ import {
   LogOut,
   Pencil,
   Plus,
+  RefreshCw,
   Save,
   Search,
   Trash2,
@@ -33,9 +34,12 @@ import {
   adminLogout,
   deletePolicyDocument,
   deleteUniversityLogo,
+  downloadPortalBackup,
   fetchAdminDashboard,
   getStoredAdminToken,
+  restorePortalBackup,
   setStoredAdminToken,
+  syncAndSavePortal,
   updateConcernStatus,
   updateSurveyActivation,
   updateSurveyTemplate,
@@ -80,12 +84,14 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 interface AdminViewProps {
+  syncVersion?: number;
   onDataChanged: () => void;
   onMetaChanged: (meta: PortalMeta) => void;
   onLoggedOut?: () => void;
 }
 
 export function AdminView({
+  syncVersion = 0,
   onDataChanged,
   onMetaChanged,
   onLoggedOut,
@@ -136,29 +142,44 @@ export function AdminView({
     text: string;
   } | null>(null);
 
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
   const loadDashboard = useCallback(
-    async (authToken: string) => {
-      setLoading(true);
-      setLoadErr(null);
+    async (authToken: string, silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setLoadErr(null);
+      }
       try {
         const res = await fetchAdminDashboard(authToken);
         setData(res);
         onMetaChanged(res.meta);
-        const initialNotes: Record<string, string> = {};
-        for (const c of res.concerns) {
-          initialNotes[c.num] = c.adminNote ?? '';
-        }
-        setNoteDrafts(initialNotes);
+        setNoteDrafts((prev) => {
+          const next: Record<string, string> = {};
+          for (const c of res.concerns) {
+            next[c.num] = silent && c.num in prev ? prev[c.num] : (c.adminNote ?? '');
+          }
+          return next;
+        });
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'تعذر تحميل لوحة القيادة.';
-        setLoadErr(message);
-        if (message.includes('غير مصرح') || message.includes('الجلسة')) {
-          setStoredAdminToken(null);
-          setToken(null);
+        if (!silent) {
+          const message =
+            err instanceof Error ? err.message : 'تعذر تحميل لوحة القيادة.';
+          setLoadErr(message);
+          if (message.includes('غير مصرح') || message.includes('الجلسة')) {
+            setStoredAdminToken(null);
+            setToken(null);
+          }
         }
       } finally {
-        setLoading(false);
+        if (!silent) {
+          setLoading(false);
+        }
       }
     },
     [onMetaChanged]
@@ -169,6 +190,93 @@ export function AdminView({
       void loadDashboard(token);
     }
   }, [token, loadDashboard]);
+
+  useEffect(() => {
+    if (token && syncVersion > 0) {
+      void loadDashboard(token, true);
+    }
+  }, [token, syncVersion, loadDashboard]);
+
+  const handleSyncAndSave = async () => {
+    if (!token) return;
+    setSyncMsg(null);
+    setSyncBusy(true);
+    try {
+      const res = await syncAndSavePortal(token);
+      await loadDashboard(token, true);
+      onDataChanged();
+      onMetaChanged(res.meta);
+      setSyncMsg({
+        type: 'ok',
+        text: `تم الحفظ والمزامنة مع جميع الأجهزة (${new Date(
+          res.savedAt
+        ).toLocaleTimeString('ar-DZ')}).`,
+      });
+    } catch (err) {
+      setSyncMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر الحفظ والمزامنة.',
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    if (!token) return;
+    setSyncMsg(null);
+    setSyncBusy(true);
+    try {
+      await downloadPortalBackup(token);
+      setSyncMsg({
+        type: 'ok',
+        text: 'تم تنزيل ملف النسخة الاحتياطية الكاملة بنجاح.',
+      });
+    } catch (err) {
+      setSyncMsg({
+        type: 'err',
+        text:
+          err instanceof Error ? err.message : 'تعذر تصدير النسخة الاحتياطية.',
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleRestoreFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !token) return;
+    setSyncMsg(null);
+    setSyncBusy(true);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as unknown;
+      const res = await restorePortalBackup(token, parsed);
+      setData(res.dashboard);
+      onMetaChanged(res.dashboard.meta);
+      const restoredNotes: Record<string, string> = {};
+      for (const c of res.dashboard.concerns) {
+        restoredNotes[c.num] = c.adminNote ?? '';
+      }
+      setNoteDrafts(restoredNotes);
+      onDataChanged();
+      setSyncMsg({
+        type: 'ok',
+        text: 'تمت استعادة البيانات وحفظها ومزامنتها في البوابة.',
+      });
+    } catch (err) {
+      setSyncMsg({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'تعذر قراءة ملف النسخة الاحتياطية أو استعادته.',
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -634,6 +742,82 @@ export function AdminView({
           {loadErr}
         </div>
       )}
+
+      {/* Sync & Save Bar */}
+      <div className="mb-6 rounded-xl border border-[#DDE4EE] bg-white p-5 shadow-[0_2px_8px_rgba(15,42,74,0.03)]">
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+          <div>
+            <h2 className="font-display text-base font-bold text-[#0F2A4A]">
+              المزامنة والحفظ
+            </h2>
+            <p className="mt-0.5 text-xs text-[#546374]">
+              تتم مزامنة التغييرات تلقائياً مع جميع المتصفحات المفتوحة، ويمكنك
+              الحفظ الفوري أو تصدير واستعادة نسخة احتياطية كاملة.
+              {data?.lastSavedAt ? (
+                <span className="ms-2 font-mono font-semibold tabular-nums text-[#0F2A4A]">
+                  · آخر حفظ:{' '}
+                  {new Date(data.lastSavedAt).toLocaleString('ar-DZ')}
+                </span>
+              ) : null}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={syncBusy}
+              onClick={() => void handleSyncAndSave()}
+              className="inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-lg bg-[#0E7C7E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#0B6668] disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncBusy ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>حفظ ومزامنة الآن</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={syncBusy}
+              onClick={() => void handleDownloadBackup()}
+              className="inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-lg border border-[#DDE4EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2A4A] transition-colors hover:bg-[#F4F7FB] disabled:opacity-60"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>حفظ نسخة احتياطية</span>
+            </button>
+
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleRestoreFileChange(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={syncBusy}
+              onClick={() => backupInputRef.current?.click()}
+              className="inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-lg border border-[#DDE4EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2A4A] transition-colors hover:bg-[#F4F7FB] disabled:opacity-60"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>استعادة نسخة محفوظة</span>
+            </button>
+          </div>
+        </div>
+
+        {syncMsg && (
+          <div
+            role="status"
+            className={`mt-3 rounded-lg border px-4 py-2.5 text-xs font-medium ${
+              syncMsg.type === 'ok'
+                ? 'border-[#9FD6B3] bg-[#E8F7EE] text-[#14532D]'
+                : 'border-[#F5B7B1] bg-[#FDEDEC] text-[#78281F]'
+            }`}
+          >
+            {syncMsg.text}
+          </div>
+        )}
+      </div>
 
       {/* KPI Strip */}
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

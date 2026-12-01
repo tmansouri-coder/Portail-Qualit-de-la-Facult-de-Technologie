@@ -8,6 +8,7 @@ import type {
   PublicStatsResponse,
   SurveyInputMode,
   SurveyTemplate,
+  SyncEventPayload,
 } from '../types/portal';
 
 const ADMIN_TOKEN_KEY = 'qp_admin_token';
@@ -257,4 +258,91 @@ export async function updateConcernStatus(
     }
   );
   await parseJson(res);
+}
+
+export async function syncAndSavePortal(token: string): Promise<{
+  ok: boolean;
+  savedAt: string;
+  stats: PublicStatsResponse;
+  meta: PortalMeta;
+}> {
+  const res = await fetch('/api/admin/sync-save', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseJson(res);
+}
+
+export async function downloadPortalBackup(token: string): Promise<void> {
+  const res = await fetch('/api/admin/backup', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      typeof err?.error === 'string'
+        ? err.error
+        : 'تعذر تصدير النسخة الاحتياطية.'
+    );
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const dateTag = new Date().toISOString().slice(0, 10);
+  link.href = url;
+  link.download = `quality-portal-backup-${dateTag}.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export async function restorePortalBackup(
+  token: string,
+  backupData: unknown
+): Promise<{
+  ok: boolean;
+  savedAt: string;
+  dashboard: AdminDashboardResponse;
+}> {
+  const res = await fetch('/api/admin/restore', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(backupData),
+  });
+  return parseJson(res);
+}
+
+export function subscribePortalSync(
+  onSync: (payload: SyncEventPayload) => void
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => undefined;
+  }
+
+  let hasConnectedOnce = false;
+  const source = new EventSource('/api/sync/stream');
+
+  source.addEventListener('sync', (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent).data) as SyncEventPayload;
+      if (payload.scope === 'connected') {
+        if (hasConnectedOnce) {
+          onSync({ scope: 'all', savedAt: payload.savedAt });
+        }
+        hasConnectedOnce = true;
+        return;
+      }
+      onSync(payload);
+    } catch {
+      // ignore malformed event
+    }
+  });
+
+  return () => {
+    source.close();
+  };
 }
