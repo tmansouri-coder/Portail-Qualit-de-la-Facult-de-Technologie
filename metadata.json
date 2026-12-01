@@ -1,0 +1,6 @@
+{
+  "name": "بوابة الجودة – كلية التكنولوجيا",
+  "description": "بوابة نظام إدارة الجودة ISO 9001 لكلية التكنولوجيا بجامعة عمار ثليجي بالأغواط: الاستبيانات، الانشغالات، الاقتراحات، ولوحة قيادة الجودة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
